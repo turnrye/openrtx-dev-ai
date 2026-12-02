@@ -339,6 +339,101 @@ class Placement(unittest.TestCase):
         self.assertEqual(lint.check_enum_candidates("a.c", lines, set(range(1, 7))), [])
 
 
+class MergeEdits(unittest.TestCase):
+    """Layout and comment edits a maintainer made by hand when merging #524."""
+
+    HPP = "openrtx/include/protocols/M17/FrameDecoder.hpp"
+    TREE = {"openrtx/include/protocols/M17/" + h for h in ("Viterbi.hpp", "Constants.hpp", "FrameDecoder.hpp")} \
+        | {"openrtx/include/protocols/M17/Golay.hpp", "openrtx/src/protocols/M17/Utils.hpp",
+           "openrtx/include/core/battery.h", "platform/targets/MD-3x0/hwconfig.h"}
+
+    def test_include_form_follows_the_file(self):
+        lines = ['#include <array>', '#include "Viterbi.hpp"', '#include "protocols/M17/Constants.hpp"',
+                 '#include "core/utils.h"']
+        self.assertEqual(rules(lint.check_include_form(self.HPP, lines, {3}, self.TREE)), [("include-form", 3)])
+        lines[2] = '#include "Constants.hpp"'
+        self.assertEqual(lint.check_include_form(self.HPP, lines, {3}, self.TREE), [])
+        # a .cpp whose includes are root-relative keeps them so; other directories don't count
+        cpp = ['#include "protocols/M17/Golay.hpp"', '#include "Utils.hpp"', '#include "core/utils.h"']
+        found = lint.check_include_form("openrtx/src/protocols/M17/Golay.cpp", cpp, {2, 3}, self.TREE)
+        self.assertEqual(rules(found), [("include-form", 2)])
+        # a bare target header isn't a sibling: the root-relative include it sits beside is right
+        core = ['#include "hwconfig.h"', '#include "core/battery.h"']
+        self.assertEqual(lint.check_include_form("openrtx/src/core/battery.c", core, {2}, self.TREE), [])
+
+    def test_declaration_layout_only_when_it_fits_and_the_file_never_splits(self):
+        lines = ["class A", "{", "private:", "    int8_t", "    hardSlice(const int16_t sample,",
+                 "              const std::pair< int32_t, int32_t >& dev);", "    void reset();", "};"]
+        self.assertEqual(rules(lint.check_declaration_layout("a.hpp", lines, {5, 6})),
+                         [("declaration-layout", 4)])
+        # joined, the continuation would run past 80 columns: the split is the formatter's
+        lines[3] = "    std::array< uint16_t, 2 >"
+        self.assertEqual(lint.check_declaration_layout("a.hpp", lines, {5, 6}), [])
+        # the file already splits an existing declaration this way
+        lines[3] = "    int8_t"
+        old = ["    uint16_t", "    other(int x);"]
+        self.assertEqual(lint.check_declaration_layout("a.hpp", lines[:6] + old + lines[6:], {5, 6}), [])
+
+    def test_comment_layout(self):
+        lines = ["using a_t = std::array< uint8_t, 2 >;   // A", "// Soft bits of a frame",
+                 "using soft_t = std::array< uint16_t, 384 >;", "using b_t = std::array< uint8_t, 2 >;   // B"]
+        self.assertEqual(rules(lint.check_comment_layout("a.hpp", lines, {2, 3})), [("comment-layout", 2)])
+        own = ["    int a;", "    ///< Coded bits.", "    static constexpr size_t N = 2;"]
+        self.assertEqual(rules(lint.check_comment_layout("a.hpp", own, {2, 3})), [("comment-layout", 2)])
+        # a comment above a declaration among neighbours without trailing comments is fine
+        plain = ["int a;", "// Why b is 3", "int b = 3;", "int c;"]
+        self.assertEqual(lint.check_comment_layout("a.cpp", plain, {2, 3}), [])
+        # a step comment in a function body, even a const method's, is not a declaration's
+        body = ["void f() const", "{", "    a = b;  // note", "    // Now the second step", "    int c = d;", "}"]
+        self.assertEqual(lint.check_comment_layout("a.cpp", body, set(range(1, 7))), [])
+        # nor is one above a statement at file scope continuing a trailing comment
+        cont = ["    write(0x59, 0x0B90);   // Set c_dev", "    // and xmitter_dev", "    write(0x47, 0x7F2F);"]
+        self.assertEqual(lint.check_comment_layout("a.cpp", cont, {1, 2, 3}), [])
+        # nor one that wouldn't fit trailing its line
+        long = ["int a;  // A", "// Raw deviation tuning (not Hz), set for the TX DAC gain in hwconfig.h",
+                "static constexpr uint16_t M17_TX_DEVIATION = 0x582;", "int b;  // B"]
+        self.assertEqual(lint.check_comment_layout("a.cpp", long, {2, 3}), [])
+        # a class member is
+        member = ["struct s", "{", "    int a;  // A", "    // B", "    int b;", "};"]
+        self.assertEqual(rules(lint.check_comment_layout("a.h", member, {4, 5})), [("comment-layout", 4)])
+
+    def test_restated_comment(self):
+        lines = ["    /**", "     * Coded bits of the sync word.", "     */",
+                 "    static constexpr size_t SYNC_BITS = 16;"]
+        self.assertEqual(rules(lint.check_restated_comment("a.hpp", lines, {2, 4})), [("restated-comment", 1)])
+        # a word of the name missing from the comment, or a comment that says why: kept
+        lines[1] = "     * Maximum allowed hamming distance when determining the frame type."
+        lines[3] = "    static constexpr uint8_t MAX_SYNC_HAMM_DISTANCE = 4;"
+        self.assertEqual(lint.check_restated_comment("a.hpp", lines, {2, 4}), [])
+        kept = ["/// Bits in a Golay(24,12) codeword.", "static constexpr uint8_t CODE_BITS = 24;"]
+        self.assertEqual(lint.check_restated_comment("a.cpp", kept, {1, 2}), [])
+        # an existing comment above a new constant isn't the change's
+        old = ["// Golay blocks", "static constexpr size_t GOLAY_BLOCKS = 4;"]
+        self.assertEqual(lint.check_restated_comment("a.cpp", old, {2}), [])
+
+    def test_restated_comment_false_positives(self):
+        added = lambda ls: set(range(1, len(ls) + 1))
+        cases = {
+            # the previous line's trailing comment isn't the comment above
+            "trailing": ['#define CTCSS_OUT GPIOC,7   /* System "beep" */', "#define BEEP_OUT  GPIOC,8"],
+            # a reason, an invariant or a cited source is what a name can't say
+            "since": ["// Define PROGMEM macro, since it is not used in our platforms", "#define PROGMEM"],
+            "always": ["// The name of the voice prompt file is always encoded as the last prompt.",
+                       "#define PROMPT_VOICE_NAME (NUM_VOICE_PROMPTS + 1)"],
+            "source": ["// Timeout in ms, from the AT1846S datasheet p. 12", "#define TIMEOUT_MS 50"],
+            # a one-word name only mentioned in a longer comment
+            "one-word": ["/*", " * Display properties are encoded in the devicetree", " */",
+                         "#define DISPLAY DT_CHOSEN(zephyr_display)"],
+            # a function-like macro isn't a constant
+            "macro": ["/** Max of a and b. */", "#define MAX(a, b) ((a) > (b) ? (a) : (b))"],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                self.assertEqual(lint.check_restated_comment("a.h", lines, added(lines)), [])
+        short = ["/** Max value. */", "#define MAX 10"]
+        self.assertEqual(rules(lint.check_restated_comment("a.h", short, {1, 2})), [("restated-comment", 1)])
+
+
 class PrText(unittest.TestCase):
     """The PR template's sections."""
 
