@@ -106,6 +106,7 @@ Check the base's tree before relying on this; CONTRIBUTING.md § Code Organizati
 | A protocol's data format: fields, flags, enums, packing | the protocol's classes in `openrtx/include/protocols/<name>/`, as members and `enum`s of the frame type that carries them, not in the op mode or a free function |
 | Op mode behaviour | `openrtx/src/rtx/OpMode_*.cpp`: drives the radio; no wire formats, no UI or indicator handling of its own |
 | A chip's registers, fields and enums | the chip driver's header in `platform/drivers/<category>/`, not a target file or a shared header |
+| Code of a chip whose driver is split per target (`HR_Cx000.h` + `HR_Cx000.cpp` + `HR_C6000_<target>.cpp`) | the per-target files define only the members every target defines (`init`, `fmMode`, `startAnalogTx`, …); a new member that writes the chip's registers goes in the shared file (`HR_Cx000.cpp`, `template <>` per chip as `setDacGain` is) or inline in the header when short, even when one target calls it today (#604) |
 | A new driver or a separable part of one | its own `platform/drivers/<category>/<peripheral>_<chip>.c/.h`, not added to an existing driver's file |
 | A target's pins, instances and data handling | `platform/targets/<target>/` (`pinmap.h`, `hwconfig.h/.c`, `platform.c`) |
 | Scripts, generators and host tools | `scripts/` at the repository root |
