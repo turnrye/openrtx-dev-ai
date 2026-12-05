@@ -716,6 +716,58 @@ def check_enum_candidates(path, lines, added):
     return out
 
 
+# An out-of-class member definition at column 0: `void HR_Cx000< M >::init()`, `AT1846S::init()`;
+# not a call (`= AT1846S::instance();`) or a declaration (ends in `;`).
+MEMBER_DEF = re.compile(r"^(?:template\s*<[^>]*>\s*)?[A-Za-z_][^=;(]*?\b([A-Z]\w*)\s*(?:<[^<>;()]*>)?\s*::\s*(~?\w+)\s*\([^;]*$")
+
+
+def member_defs(lines):
+    """{class: {member: line}} for the out-of-class member definitions in a file."""
+    out = {}
+    for n, line in enumerate(lines, 1):
+        m = MEMBER_DEF.match(strip_comments(line))
+        if m:
+            out.setdefault(m.group(1), {}).setdefault(m.group(2), n)
+    return out
+
+
+def check_target_members(path, lines, added, siblings):
+    """A driver split into per-target files (HR_C6000_<target>.cpp, AT1846S_<target>.cpp) gives each
+    target file the same members; a member only one of them defines is shared code (#604).
+
+    siblings: {path: text} of the other C++ files in the same directory."""
+    out = []
+    if not (path.startswith("platform/drivers/") and path.endswith(CPP_EXT)):
+        return out
+    here = member_defs(lines)
+    others = {p: member_defs(t.split("\n")) for p, t in siblings.items()}
+    for cls, members in here.items():
+        new = [(name, n) for name, n in members.items() if n in added]
+        if not new:
+            continue
+        defined = {p: set(d.get(cls, {})) for p, d in others.items() if d.get(cls)}
+        # the other targets: files that implement (at least two of) the same members as this one
+        targets = sorted(p for p, names in defined.items() if len(names & set(members)) >= 2)
+        if not targets:
+            continue
+        shared = sorted(p for p, names in defined.items() if p not in targets and not names & set(members))
+        common = sorted(set.intersection(*(defined[p] for p in targets)) & set(members))
+        home = ("`%s`, where the members every target shares live" % shared[0].rsplit("/", 1)[1]) if shared \
+            else "a source file the targets share"
+        for name, n in new:
+            if any(name in defined[p] for p in targets):
+                continue
+            out.append(finding("target-member", path, n, "P2",
+                               "`%s::%s` is defined in one target's file only" % (cls, name),
+                               "Each per-target file of `%s` (%s) defines the same members (%s). A member only "
+                               "this target defines isn't per-target: put it in %s, specialised per chip "
+                               "(`template <>`) if it depends on one, or inline in the class header when it is "
+                               "a line or two. The maintainer asked for both on #604." %
+                               (cls, ", ".join("`%s`" % p.rsplit("/", 1)[1] for p in targets),
+                                ", ".join("`%s`" % c for c in common), home)))
+    return out
+
+
 def check_saturation(path, lines, added):
     """In C++, a value clamped by if/else (if (x > MAX) y = MAX;) is std::min/std::max."""
     out = []
@@ -1160,6 +1212,12 @@ def lint(repo, base, head="HEAD", tidy=False, tree=None):
         out += check_cpp_classes(path, text, new)
         out += check_protocol_constants(path, lines, new, protocols)
         out += check_enum_candidates(path, lines, new)
+        if path.startswith("platform/drivers/") and path.endswith(CPP_EXT):
+            folder = path.rsplit("/", 1)[0]
+            names = git(repo, "ls-tree", "--name-only", "%s:%s/" % (head, folder)).split()
+            siblings = {p: git(repo, "show", "%s:%s" % (head, p))
+                        for p in ("%s/%s" % (folder, f) for f in names if f.endswith(CPP_EXT)) if p != path}
+            out += check_target_members(path, lines, new, siblings)
         out += check_saturation(path, lines, new)
         out += check_cxx_version(path, lines, new)
 

@@ -338,6 +338,28 @@ class Placement(unittest.TestCase):
                  "#define TX_RATE 48000", "#define TX_DIV 3"]
         self.assertEqual(lint.check_enum_candidates("a.c", lines, set(range(1, 7))), [])
 
+    DIR = "platform/drivers/baseband/"
+    TARGET = ["template< class M >", "void HR_Cx000< M >::init()", "{", "}",
+              "template< class M >", "void HR_Cx000< M >::fmMode()", "{", "}"]
+    SIBLINGS = {DIR + "HR_C6000_GDx.cpp": "\n".join(TARGET),
+                DIR + "HR_Cx000.cpp": "template <>\nvoid HR_Cx000< C6000_SpiOpModes >::setDacGain(int8_t gain)\n{\n}",
+                DIR + "radio_GDx.cpp": "static AT1846S& at1846s = AT1846S::instance();"}
+
+    def test_member_only_one_target_defines(self):
+        # #604: setModLimit() added to HR_C6000_CS7000.cpp only
+        lines = self.TARGET + ["template< class M >", "void HR_Cx000< M >::setModLimit(const FmConfig cfg)", "{", "}"]
+        found = lint.check_target_members(self.DIR + "HR_C6000_CS7000.cpp", lines, {9, 10, 11, 12}, self.SIBLINGS)
+        self.assertEqual(rules(found), [("target-member", 10)])
+        self.assertIn("`HR_Cx000.cpp`", found[0]["body"])
+
+    def test_members_every_target_defines_and_the_shared_file(self):
+        self.assertEqual(lint.check_target_members(self.DIR + "HR_C6000_CS7000.cpp", self.TARGET, {2, 6},
+                                                   self.SIBLINGS), [])
+        shared = ["template <>", "void HR_Cx000< C6000_SpiOpModes >::setModLimit(const FmConfig cfg)", "{", "}"]
+        siblings = dict(self.SIBLINGS, **{self.DIR + "HR_C6000_CS7000.cpp": "\n".join(self.TARGET)})
+        del siblings[self.DIR + "HR_Cx000.cpp"]
+        self.assertEqual(lint.check_target_members(self.DIR + "HR_Cx000.cpp", shared, {2}, siblings), [])
+
 
 class PrText(unittest.TestCase):
     """The PR template's sections."""
