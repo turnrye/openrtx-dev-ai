@@ -12,6 +12,7 @@ The config file is `config` in the config dir, `key = value` per line, e.g.
     git.repo = ~/workspace/OpenRTX
     github.org = OpenRTX
     period.github = 30m
+    sources.path = ~/path/to/addon/sources   (add-on sources; see sources/__init__.py)
     oat.repo = ~/workspace/openrtx-acceptance-testing   (read by the prepare skill)
 """
 
