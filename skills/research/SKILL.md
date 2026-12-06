@@ -31,7 +31,7 @@ Refs always name their source, so a bare `#N` never means two things. `openrtx s
 
 - **GitHub** — `OWNER/REPO#N`: issues, PRs, comments, review comments and reviews in every OpenRTX repo — the firmware `OpenRTX/OpenRTX`, but also `rtxlink`, `rtxflash`, `OpenRTX-Companion`, `vpcgen`, `miosix-kernel`, `sa8x8-fw`, `openrtx.github.io` (website and docs), `OpenRTX-external-docs` and the Zephyr mirrors for the Retevis C62. Most design discussion and review happens here.
 - **Office Hours** — `pad:officehours`: notes of the community calls (date, attendees, topics, decisions), one entry per meeting and topic.
-- **Code history** — use git in the user's OpenRTX clone directly (`git log -S`, `git log --grep`, `git blame`); cite commits by short SHA with a GitHub link.
+- **Code history** — use git in the user's OpenRTX clone directly (`git log -S`, `git log --grep`, `git blame`); cite commits by short SHA with a GitHub link. To get from a commit to its PR or back, even after a maintainer rebased or autosquashed it, follow "Commits and PRs" in [sources/github.md](sources/github.md#commits-and-prs-including-rewritten-history).
 
 ## Research well
 

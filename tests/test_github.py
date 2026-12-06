@@ -38,6 +38,21 @@ def issue(n, title, body="", updated=OLD % 1, pr=False, state="open", labels=())
     return d
 
 
+def pull(d, base="master", head="topic", head_repo="alice/OpenRTX", merge=None):
+    """A /pulls listing row for an issue() made with pr=True."""
+    return dict(d, base={"ref": base, "sha": "b" * 40},
+                head={"ref": head, "sha": "h" * 40, "repo": {"full_name": head_repo}},
+                merge_commit_sha=merge, draft=False, author_association="CONTRIBUTOR")
+
+
+def commit(sha, message, name="Alice", date="2026-01-01T10:00:00Z"):
+    return {"sha": sha, "author": user(name.lower()),
+            "commit": {"message": message,
+                       "author": {"name": name, "email": "%s@example.org" % name.lower(),
+                                  "date": date},
+                       "committer": {"name": "Silvano Seva", "date": OLD % 9}}}
+
+
 class FakeGitHub:
     def __init__(self):
         self.repos = [
@@ -58,8 +73,36 @@ class FakeGitHub:
             "OpenRTX/rtxlink": [issue(1, "rtxlink bug", "Serial issue", OLD % 2)],
             "OpenRTX/forked": [issue(1, "fork issue", "should be skipped", OLD % 2)],
         }
-        self.pulls = {"OpenRTX/mirror": [
-            dict(issue(7, "Mirror PR", "mirrored", OLD % 3), merged_at=OLD % 4),
+        keyhold = self.issues["OpenRTX/OpenRTX"][3]
+        keyhold.update(state="closed", pull_request={"merged_at": OLD % 6})
+        self.pulls = {
+            "OpenRTX/mirror": [
+                dict(issue(7, "Mirror PR", "mirrored", OLD % 3), merged_at=OLD % 4),
+            ],
+            "OpenRTX/OpenRTX": [
+                pull(self.issues["OpenRTX/OpenRTX"][0], head="goldens"),
+                pull(self.issues["OpenRTX/OpenRTX"][3], base="release-v0.5.0", head="keyhold",
+                     merge="9" * 40),
+            ],
+        }
+        self.pr_commits = {
+            ("OpenRTX/OpenRTX", 1): [commit("1" * 40, "ui: add golden image tests\n\nBody"),
+                                     commit("2" * 40, "fixup! ui: add golden image tests")],
+            ("OpenRTX/OpenRTX", 4): [commit("4" * 40, "ui: add keyhold", "Bob",
+                                            "2026-01-02T08:30:00Z")],
+        }
+        self.pr_files = {("OpenRTX/OpenRTX", 1): [
+            {"filename": "tests/golden.py", "status": "added", "additions": 40, "deletions": 0},
+            {"filename": "ui/new.c", "status": "renamed", "additions": 1, "deletions": 1,
+             "previous_filename": "ui/old.c"},
+        ]}
+        self.timeline = {("OpenRTX/OpenRTX", 4): [
+            {"event": "committed", "sha": "4" * 40},
+            {"id": 91, "event": "head_ref_force_pushed", "actor": user("bob"),
+             "commit_id": "4" * 40, "created_at": OLD % 5},
+            {"id": 92, "event": "subscribed", "actor": user("bob"), "created_at": OLD % 5},
+            {"id": 93, "event": "merged", "actor": user("silseva"), "commit_id": "9" * 40,
+             "created_at": OLD % 6},
         ]}
         self.comments = {"OpenRTX/OpenRTX": [
             {"id": 11, "issue_url": "https://x/repos/OpenRTX/OpenRTX/issues/1",
@@ -73,7 +116,12 @@ class FakeGitHub:
             {"id": 21, "pull_request_url": "https://x/repos/OpenRTX/OpenRTX/pulls/1",
              "user": user("silseva"), "body": "Move this into the runner", "path": "scripts/run_e2e.py",
              "line": 12, "created_at": OLD % 5, "updated_at": OLD % 5,
-             "html_url": "https://github.com/rc/21"},
+             "html_url": "https://github.com/rc/21", "author_association": "MEMBER",
+             "commit_id": "2" * 40, "original_commit_id": "1" * 40},
+            {"id": 22, "pull_request_url": "https://x/repos/OpenRTX/OpenRTX/pulls/1",
+             "user": user("alice"), "body": "Done", "path": "scripts/run_e2e.py",
+             "line": 12, "created_at": OLD % 6, "updated_at": OLD % 6, "in_reply_to_id": 21,
+             "html_url": "https://github.com/rc/22", "author_association": "CONTRIBUTOR"},
         ]}
         self.reviews = {("OpenRTX/OpenRTX", 1): [
             {"id": 31, "user": user("silseva"), "body": "Split the goldens out", "state":
@@ -147,6 +195,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.page(rows, u, q)
         if len(rest) == 3 and rest[0] == "pulls" and rest[2] == "reviews":
             return self.page(fake.reviews.get((repo, int(rest[1])), []), u, q)
+        if len(rest) == 3 and rest[0] == "pulls" and rest[2] == "commits":
+            return self.page(fake.pr_commits.get((repo, int(rest[1])), []), u, q)
+        if len(rest) == 3 and rest[0] == "pulls" and rest[2] == "files":
+            return self.page(fake.pr_files.get((repo, int(rest[1])), []), u, q)
+        if len(rest) == 3 and rest[0] == "issues" and rest[2] == "timeline":
+            return self.page(fake.timeline.get((repo, int(rest[1])), []), u, q)
         self.reply(404, {"message": "Not Found"})
 
 
@@ -190,7 +244,8 @@ class GitHubSourceTest(unittest.TestCase):
         self.assertEqual(items[("OpenRTX/mirror", 7)]["merged_at"], OLD % 4)
         kinds = sorted(r["kind"] for r in self.rows("SELECT kind FROM comments"))
         # the empty COMMENTED review is skipped; the change request is kept
-        self.assertEqual(kinds, ["comment", "comment", "review", "review_comment"])
+        self.assertEqual(kinds, ["comment", "comment", "review", "review_comment",
+                                 "review_comment"])
         self.assertEqual(self.fake.auth, {"Bearer test-token"})
         self.assertIsNotNone(github.last_sync(self.db))
 
@@ -276,6 +331,97 @@ class GitHubSourceTest(unittest.TestCase):
         self.assertIn("review comment by silseva, 2026-01-05, scripts/run_e2e.py:12", text)
         self.assertIn("(changes requested)", text)
         self.assertIsNone(github.show(self.db, "OpenRTX/OpenRTX#99"))
+
+    def test_prs_store_branches_commits_files_and_events(self):
+        github.sync(self.db)
+        pulls = {r["number"]: r for r in self.rows(
+            "SELECT * FROM pulls WHERE repo = 'OpenRTX/OpenRTX'")}
+        self.assertEqual((pulls[1]["base_ref"], pulls[1]["head_repo"], pulls[1]["head_ref"]),
+                         ("master", "alice/OpenRTX", "goldens"))
+        self.assertEqual((pulls[4]["base_ref"], pulls[4]["merge_commit_sha"],
+                          pulls[4]["merged_by"]), ("release-v0.5.0", "9" * 40, "silseva"))
+        c = self.rows("SELECT * FROM pr_commits WHERE sha = ?", "1" * 40)[0]
+        self.assertEqual((c["number"], c["subject"], c["author_name"], c["author_email"],
+                          c["author_login"], c["author_date"], c["in_head"]),
+                         (1, "ui: add golden image tests", "Alice", "alice@example.org",
+                          "alice", "2026-01-01T10:00:00Z", 1))
+        files = self.rows("SELECT path, status, previous_path FROM pr_files ORDER BY path")
+        self.assertEqual([tuple(f) for f in files],
+                         [("tests/golden.py", "added", None), ("ui/new.c", "renamed", "ui/old.c")])
+        events = [tuple(e) for e in self.rows(
+            "SELECT event, actor, commit_id FROM pr_events ORDER BY id")]
+        # only branch/commit events are kept; `committed` duplicates pr_commits
+        self.assertEqual(events, [("head_ref_force_pushed", "bob", "4" * 40),
+                                  ("merged", "silseva", "9" * 40)])
+        text = github.show(self.db, "OpenRTX/OpenRTX#1")
+        self.assertIn("master <- alice/OpenRTX:goldens", text)
+        self.assertIn("1111111111 ui: add golden image tests (Alice, 2026-01-01)", text)
+        self.assertIn("renamed ui/new.c", text)
+        self.assertIn("merged by silseva as 9999999999",
+                      github.show(self.db, "OpenRTX/OpenRTX#4").replace("\n", " "))
+
+    def test_force_push_keeps_dropped_commits(self):
+        github.sync(self.db)
+        first = self.rows("SELECT first_seen FROM pr_commits WHERE sha = ?", "1" * 40)[0][0]
+        now = github.iso(github.now_utc() + github.dt.timedelta(seconds=5))
+        self.fake.issues["OpenRTX/OpenRTX"][0] = dict(self.fake.issues["OpenRTX/OpenRTX"][0],
+                                                     updated_at=now)
+        self.fake.pulls["OpenRTX/OpenRTX"][0] = dict(self.fake.pulls["OpenRTX/OpenRTX"][0],
+                                                    updated_at=now)
+        # the fixup was autosquashed: a new SHA, same author and author date
+        self.fake.pr_commits[("OpenRTX/OpenRTX", 1)] = [
+            commit("3" * 40, "ui: add golden image tests")]
+        github.sync(self.db)
+        rows = {r["sha"][:1]: r for r in self.rows(
+            "SELECT * FROM pr_commits WHERE number = 1 AND repo = 'OpenRTX/OpenRTX'")}
+        self.assertEqual({k: r["in_head"] for k, r in rows.items()},
+                         {"1": 0, "2": 0, "3": 1})
+        self.assertEqual(rows["1"]["first_seen"], first)
+        self.assertEqual(rows["1"]["author_date"], rows["3"]["author_date"])
+        text = github.show(self.db, "OpenRTX/OpenRTX#1")
+        self.assertIn("--- dropped by a force-push (2)", text)
+        self.assertIn("2222222222 fixup! ui: add golden image tests", text)
+
+    def test_review_comments_carry_thread_role_and_commit(self):
+        github.sync(self.db)
+        rc = {r["id"]: r for r in self.rows(
+            "SELECT * FROM comments WHERE kind = 'review_comment'")}
+        self.assertEqual((rc[21]["thread"], rc[21]["in_reply_to"], rc[21]["author_association"],
+                          rc[21]["commit_id"], rc[21]["original_commit_id"]),
+                         (21, None, "MEMBER", "2" * 40, "1" * 40))
+        self.assertEqual((rc[22]["thread"], rc[22]["in_reply_to"], rc[22]["author_association"]),
+                         (21, 21, "CONTRIBUTOR"))
+        self.assertIsNone(self.rows("SELECT thread FROM comments WHERE kind = 'comment'")[0][0])
+
+    def test_old_cache_is_migrated_and_rewalked(self):
+        os.makedirs(os.path.dirname(self.db), exist_ok=True)
+        old = github.connect(self.db)
+        old.executescript("""
+            CREATE TABLE comments (
+                kind TEXT NOT NULL, id INTEGER NOT NULL, repo TEXT NOT NULL,
+                number INTEGER NOT NULL, author TEXT, body TEXT, state TEXT, path TEXT,
+                line INTEGER, created_at TEXT, updated_at TEXT, url TEXT, data TEXT,
+                PRIMARY KEY (kind, id));
+            CREATE TABLE repo_state (repo TEXT PRIMARY KEY, synced_through TEXT);""")
+        old.execute("INSERT INTO comments VALUES ('review_comment', 77, 'OpenRTX/OpenRTX', 1, "
+                    "'bob', 'old', NULL, 'a.c', 1, ?, ?, 'u', ?)",
+                    (OLD % 2, OLD % 2, json.dumps({"in_reply_to_id": 70,
+                                                   "author_association": "NONE",
+                                                   "commit_id": "c" * 40})))
+        old.execute("INSERT INTO repo_state VALUES ('OpenRTX/OpenRTX', ?)",
+                    (github.iso(github.now_utc()),))
+        old.close()
+        github.sync(self.db)
+        r = self.rows("SELECT * FROM comments WHERE id = 77")[0]
+        self.assertEqual((r["thread"], r["author_association"], r["commit_id"]),
+                         (70, "NONE", "c" * 40))
+        issue_reqs = [q for p, q in self.fake.requests if p == "/repos/OpenRTX/OpenRTX/issues"]
+        self.assertNotIn("since", issue_reqs[0])  # repo_state was cleared: a full walk
+        self.assertTrue(self.rows("SELECT * FROM pr_commits"))
+        self.fake.requests.clear()
+        github.sync(self.db)  # migrated once; the next sync is incremental again
+        issue_reqs = [q for p, q in self.fake.requests if p == "/repos/OpenRTX/OpenRTX/issues"]
+        self.assertIn("since", issue_reqs[0])
 
     def test_refs(self):
         self.assertEqual(github.parse_ref("OpenRTX/OpenRTX#520"), ("OpenRTX/OpenRTX", 520))
