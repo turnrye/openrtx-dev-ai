@@ -37,7 +37,10 @@ Optional extras:
         NAME to it. CLI_HELP is its one-line summary in `openrtx -h`.
 
 Any module in this package that defines NAME and sync() is a source, so adding
-one is adding a file; helper modules without them are ignored.
+one is adding a file; helper modules without them are ignored. A source kept
+outside this repo (an add-on plugin) lives in a directory named by
+`sources.path` in the config; its modules load as part of this package, so they
+import it the same way (`from . import Hit`, `from .. import paths`).
 
 REFS are always source-qualified, so `#N` never means two things, e.g.:
 
@@ -148,10 +151,17 @@ def load(name):
 _found = None
 
 
+def extra_dirs():
+    """Add-on source directories from `sources.path` (separated by os.pathsep)."""
+    value = paths.load_config().get("sources.path", "")
+    return [os.path.expanduser(d.strip()) for d in value.split(os.pathsep) if d.strip()]
+
+
 def available():
-    """Every source module in this package, in ORDER."""
+    """Every source module in this package and in the add-on directories, in ORDER."""
     global _found
     if _found is None:
+        __path__.extend(d for d in extra_dirs() if d not in __path__)
         mods = [load(m.name) for m in pkgutil.iter_modules(__path__)
                 if not m.name.startswith("_")]
         _found = sorted((m for m in mods if hasattr(m, "NAME") and hasattr(m, "sync")),

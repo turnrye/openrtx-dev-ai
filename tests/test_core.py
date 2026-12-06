@@ -211,6 +211,32 @@ class DiscoveryTest(unittest.TestCase):
         for s in found:
             self.assertTrue(callable(s.sync))
 
+    def test_addon_sources_load_from_the_configured_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            addon = os.path.join(tmp, "addon")
+            os.makedirs(addon)
+            with open(os.path.join(addon, "extra.py"), "w") as f:
+                f.write("from . import last_ok_sync\nNAME = 'extra'\n"
+                        "def sync(db_path, full=False):\n    return ''\n")
+            with open(os.path.join(addon, "helper.py"), "w") as f:
+                f.write("VALUE = 1\n")
+            os.environ["OPENRTX_CONFIG"] = os.path.join(tmp, "config")
+            os.makedirs(os.environ["OPENRTX_CONFIG"])
+            with open(os.path.join(os.environ["OPENRTX_CONFIG"], "config"), "w") as f:
+                f.write("sources.path = %s\n" % addon)
+            saved = list(sources.__path__)
+            sources._found = None
+            try:
+                names = [s.NAME for s in sources.available()]
+            finally:
+                sources.__path__[:] = saved
+                sources._found = None
+                for m in ("openrtx.sources.extra", "openrtx.sources.helper"):
+                    sys.modules.pop(m, None)
+            self.assertIn("extra", names)
+            self.assertIn("github", names)
+            self.assertNotIn("helper", names)
+
 
 class PathsTest(unittest.TestCase):
     def test_parse_and_format_age(self):
